@@ -1,0 +1,25 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* 全局样式去除编辑区域focus黑框 */
+.contentEditable:focus,
+.contentEditableTitle:focus {
+  outline: none !important;
+  box-shadow: none !important;
+  border: none !important;
+}
+
+/* 确保所有contentEditable元素都没有focus黑框 */
+[contenteditable="true"]:focus {
+  outline: none !important;
+  box-shadow: none !important;
+  border: none !important;
+}
+
+/* 标题编辑区域特殊处理 */
+h1[contenteditable="true"]:focus {
+  outline: none !important;
+  box-shadow: none !important;
+  border: none !important;
+}

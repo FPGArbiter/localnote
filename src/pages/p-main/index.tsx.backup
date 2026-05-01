@@ -1,0 +1,2249 @@
+
+
+import React, { useState, useEffect, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { authService } from '../../utils/auth';
+import styles from './styles.module.css';
+import { Document, Packer, Paragraph, TextRun, ImageRun } from 'docx';
+import { saveAs } from 'file-saver';
+import * as mammoth from 'mammoth';
+
+interface NoteData {
+  id: string;
+  title: string;
+  content: string;
+  created: string;
+  updated: string;
+  category: string;
+  userId: string;
+}
+
+interface CategoryData {
+  id: string;
+  name: string;
+  icon: string;
+  count: number;
+}
+
+const MainPage: React.FC = () => {
+  const navigate = useNavigate();
+  
+  // 状态管理
+  const [currentNoteId, setCurrentNoteId] = useState<string>('2');
+  const [showAddCategoryModal, setShowAddCategoryModal] = useState(false);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+  const [undoStack, setUndoStack] = useState<string[]>([]);
+  const [redoStack, setRedoStack] = useState<string[]>([]);
+  // 用户标识，用于本地存储键名
+  const [userKey] = useState('default_user');
+  // 编辑器引用，用于强制更新内容
+  const editorRef = useRef<HTMLDivElement>(null);
+  // 标题引用，用于修改标题
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const [selectedNotes, setSelectedNotes] = useState<Set<string>>(new Set());
+  const [activeCategory, setActiveCategory] = useState<string>('all');
+  const [filteredNotes, setFilteredNotes] = useState<NoteData[]>([]);
+  const [showUserMenu, setShowUserMenu] = useState<boolean>(false);
+  const [showImportModal, setShowImportModal] = useState<boolean>(false);
+  const [showExportModal, setShowExportModal] = useState<boolean>(false);
+  const [searchKeyword, setSearchKeyword] = useState<string>('');
+  const [importProgress, setImportProgress] = useState<number>(0);
+  const [exportProgress, setExportProgress] = useState<number>(0);
+  const [isImporting, setIsImporting] = useState<boolean>(false);
+  const [isExporting, setIsExporting] = useState<boolean>(false);
+  const [exportScope, setExportScope] = useState<string>('selected');
+  const [sortField, setSortField] = useState<string>('');
+  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
+  const [showShortcutsHelp, setShowShortcutsHelp] = useState<boolean>(false);
+
+  // Refs
+  const importFileInputRef = useRef<HTMLInputElement>(null);
+  const importDragAreaRef = useRef<HTMLDivElement>(null);
+
+  // 获取当前用户信息
+  const getCurrentUser = () => {
+    return authService.getCurrentUser();
+  };
+  
+  // 从localStorage读取当前用户的笔记数据，如果没有则使用默认数据
+  const getInitialNotes = (): NoteData[] => {
+    const currentUser = getCurrentUser();
+    const userKey = `notesData_${currentUser.username}`;
+    
+    const savedNotes = localStorage.getItem(userKey);
+    if (savedNotes) {
+      try {
+        return JSON.parse(savedNotes);
+      } catch (e) {
+        console.error('Failed to parse saved notes:', e);
+      }
+    }
+    
+    // 默认初始数据
+    return [
+    {
+      id: '1',
+      title: '产品需求文档 - 本地笔记V1.0',
+      content: '详细的功能规格和用户流程设计...',
+      created: '2024-01-10',
+      updated: '2024-01-15',
+      category: '工作',
+      userId: currentUser.username
+    },
+    {
+      id: '2',
+      title: '学习笔记 - React Hooks详解',
+      content: 'useState、useEffect、useContext等核心Hook的使用方法...',
+      created: '2024-01-10',
+      updated: '2024-01-14',
+      category: '学习',
+      userId: currentUser.username
+    },
+    {
+      id: '3',
+      title: '每日计划 - 本周任务安排',
+      content: '周一：完成UI设计；周二：代码开发；周三：测试...',
+      created: '2024-01-08',
+      updated: '2024-01-13',
+      category: '生活',
+      userId: currentUser.username
+    },
+    {
+      id: '4',
+      title: '会议纪要 - 产品评审会议',
+      content: '讨论了新功能的优先级和技术实现方案...',
+      created: '2024-01-07',
+      updated: '2024-01-12',
+      category: '工作',
+      userId: currentUser.username
+    },
+    {
+      id: '5',
+      title: '读书笔记 - 《设计心理学》',
+      content: '第三章：可视性和反馈的重要性...',
+      created: '2024-01-06',
+      updated: '2024-01-11',
+      category: '学习',
+      userId: currentUser.username
+    },
+    {
+      id: '6',
+      title: '旅行计划 - 春节假期安排',
+      content: '目的地：三亚；时间：7天；预算：5000元...',
+      created: '2024-01-05',
+      updated: '2024-01-10',
+      category: '生活',
+      userId: currentUser.username
+    },
+    {
+      id: '7',
+      title: '技术分享 - Vue 3.0 新特性',
+      content: 'Composition API、性能优化、更好的TypeScript支持...',
+      created: '2024-01-04',
+      updated: '2024-01-09',
+      category: '学习',
+      userId: currentUser.username
+    },
+    {
+      id: '8',
+      title: '项目总结 - 移动端APP开发',
+      content: 'React Native开发经验总结，遇到的问题和解决方案...',
+      created: '2024-01-03',
+      updated: '2024-01-08',
+      category: '工作',
+      userId: currentUser.username
+    }
+  ];
+  };
+
+  // 使用localStorage中的数据或默认数据初始化
+  const [notesData, setNotesData] = useState<NoteData[]>(getInitialNotes);
+
+  // 当笔记数据变化时，保存到localStorage，按用户隔离
+  useEffect(() => {
+    const currentUser = getCurrentUser();
+    const userKey = `notesData_${currentUser.username}`;
+    localStorage.setItem(userKey, JSON.stringify(notesData));
+  }, [notesData]);
+
+  // 自定义分类状态
+  const [customCategories, setCustomCategories] = useState<{id: string, name: string, icon: string}[]>(() => {
+    const saved = localStorage.getItem(`${userKey}_custom_categories`);
+    return saved ? JSON.parse(saved) : [];
+  });
+
+  // 保存自定义分类到localStorage
+  useEffect(() => {
+    localStorage.setItem(`${userKey}_custom_categories`, JSON.stringify(customCategories));
+  }, [customCategories, userKey]);
+
+  // 计算分类统计数据
+  const getCategoriesWithCount = (): CategoryData[] => {
+    // 计算各分类的笔记数量
+    const workCount = notesData.filter(note => note.category === '工作').length;
+    const studyCount = notesData.filter(note => note.category === '学习').length;
+    const lifeCount = notesData.filter(note => note.category === '生活').length;
+    const importedCount = notesData.filter(note => note.category === '导入笔记').length;
+    const recentCount = notesData
+      .sort((a, b) => new Date(b.updated).getTime() - new Date(a.updated).getTime())
+      .slice(0, 5).length;
+    
+    // 基础分类
+    const baseCategories = [
+      { id: 'all', name: '所有笔记', icon: 'fas fa-home', count: notesData.length },
+      { id: 'recent', name: '最近编辑', icon: 'fas fa-clock', count: recentCount },
+      { id: 'imported', name: '导入笔记', icon: 'fas fa-file-import', count: importedCount },
+      { id: 'work', name: '工作', icon: 'fas fa-briefcase', count: workCount },
+      { id: 'study', name: '学习', icon: 'fas fa-graduation-cap', count: studyCount },
+      { id: 'life', name: '生活', icon: 'fas fa-heart', count: lifeCount }
+    ];
+    
+    // 添加自定义分类
+    const customCategoriesWithCount = customCategories.map(cat => ({
+      ...cat,
+      count: notesData.filter(note => note.category === cat.name).length
+    }));
+    
+    return [...baseCategories, ...customCategoriesWithCount];
+  };
+
+  // 使用useState和useEffect动态计算分类统计
+  const [categoriesData, setCategoriesData] = useState<CategoryData[]>(getCategoriesWithCount);
+  
+  // 新建自定义分类
+  const handleAddCustomCategory = (categoryName: string) => {
+    // 检查分类名是否已存在
+    const exists = [...['工作', '学习', '生活'], ...customCategories.map(cat => cat.name)].includes(categoryName);
+    if (exists || !categoryName.trim()) return;
+    
+    const newCategory = {
+      id: `custom_${Date.now()}`,
+      name: categoryName.trim(),
+      icon: 'fas fa-folder'
+    };
+    
+    setCustomCategories(prev => [...prev, newCategory]);
+      
+      // 立即更新分类统计数据，确保新分类能够及时显示
+      setTimeout(() => {
+        setCategoriesData(getCategoriesWithCount());
+      }, 0);
+  };
+  
+  // 删除自定义分类
+  const handleDeleteCustomCategory = (categoryId: string) => {
+    const category = customCategories.find(cat => cat.id === categoryId);
+    if (!category) return;
+    
+    // 将该分类下的笔记移到默认分类
+    const updatedNotes = notesData.map(note => 
+      note.category === category.name ? { ...note, category: '默认' } : note
+    );
+    setNotesData(updatedNotes);
+    setCustomCategories(prev => prev.filter(cat => cat.id !== categoryId));
+  };
+
+  // 当笔记数据变化时，重新计算分类统计
+  useEffect(() => {
+    setCategoriesData(getCategoriesWithCount());
+  }, [notesData]);
+
+  // 当笔记数据、活动分类或搜索关键词变化时，更新筛选后的笔记列表
+  useEffect(() => {
+    let filtered = [...notesData];
+    
+    // 根据活动分类筛选笔记
+    if (activeCategory === 'recent') {
+      // 最近编辑的笔记 - 显示最近5条更新的笔记
+      filtered = filtered
+        .sort((a, b) => new Date(b.updated).getTime() - new Date(a.updated).getTime())
+        .slice(0, 5);
+    } else if (activeCategory === 'work') {
+      // 工作分类
+      filtered = filtered.filter(note => note.category === '工作');
+    } else if (activeCategory === 'study') {
+      // 学习分类
+      filtered = filtered.filter(note => note.category === '学习');
+    } else if (activeCategory === 'life') {
+      // 生活分类
+      filtered = filtered.filter(note => note.category === '生活');
+    } else if (activeCategory === 'imported') {
+      // 导入笔记分类
+      filtered = filtered.filter(note => note.category === '导入笔记');
+    } else if (activeCategory !== 'all') {
+      // 自定义分类
+      const customCategory = customCategories.find(cat => cat.id === activeCategory);
+      if (customCategory) {
+        filtered = filtered.filter(note => note.category === customCategory.name);
+      }
+    }
+    // 'all' 分类或其他情况显示所有笔记
+    
+    // 添加搜索过滤逻辑
+    if (searchKeyword.trim()) {
+      const keyword = searchKeyword.toLowerCase().trim();
+      filtered = filtered.filter(note => 
+        note.title.toLowerCase().includes(keyword) || 
+        note.content.toLowerCase().includes(keyword)
+      );
+    }
+    
+    setFilteredNotes(filtered);
+  }, [notesData, activeCategory, searchKeyword]);
+
+  const tagsData = ['重要', '待办', '灵感'];
+
+  // 设置页面标题
+  useEffect(() => {
+    const originalTitle = document.title;
+    document.title = '本地笔记 - 主界面';
+    return () => {
+      document.title = originalTitle;
+    };
+  }, []);
+
+  // 处理点击外部关闭菜单
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      const target = event.target as Element;
+      const userMenuBtn = document.querySelector('#user-menu-btn');
+      const userMenuDropdown = document.querySelector('#user-menu-dropdown');
+      
+      if (userMenuBtn && userMenuDropdown && 
+          !userMenuBtn.contains(target) && 
+          !userMenuDropdown.contains(target)) {
+        setShowUserMenu(false);
+      }
+    };
+
+    document.addEventListener('click', handleClickOutside);
+    return () => {
+      document.removeEventListener('click', handleClickOutside);
+    };
+  }, []);
+
+  // 快捷键支持
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      // 判断当前焦点是否在编辑器中
+      const isEditorFocused = editorRef.current && document.activeElement === editorRef.current;
+      
+      // Ctrl/Cmd 快捷键组
+      if (event.ctrlKey || event.metaKey) {
+        switch (event.key.toLowerCase()) {
+          // 基础操作
+          case 'n':
+            event.preventDefault();
+            handleCreateNewNote();
+            break;
+          case 's':
+            event.preventDefault();
+            handleSaveCurrentNote();
+            break;
+          case 'i':
+            event.preventDefault();
+            setShowImportModal(true);
+            break;
+          case 'e':
+            event.preventDefault();
+            setShowExportModal(true);
+            break;
+          case 'f':
+            event.preventDefault();
+            const searchInput = document.querySelector('#search-input') as HTMLInputElement;
+            if (searchInput) {
+              searchInput.focus();
+            }
+            break;
+          case 'b':
+            event.preventDefault();
+            if (isEditorFocused) {
+              handleFormatCommand('bold');
+            }
+            break;
+          case 'u':
+            event.preventDefault();
+            if (isEditorFocused) {
+              handleFormatCommand('underline');
+            }
+            break;
+          case 'z':
+            event.preventDefault();
+            if (isEditorFocused) {
+              handleUndo();
+            }
+            break;
+          case 'y':
+            event.preventDefault();
+            if (isEditorFocused) {
+              handleRedo();
+            }
+            break;
+          case 'backspace':
+            event.preventDefault();
+            if (currentNoteId && !isEditorFocused) {
+              handleDeleteNote(currentNoteId);
+            }
+            break;
+        }
+      }
+      // Ctrl/Cmd + Shift 快捷键组
+      else if ((event.ctrlKey || event.metaKey) && event.shiftKey) {
+        switch (event.key.toLowerCase()) {
+          case 'l':
+            event.preventDefault();
+            if (isEditorFocused) {
+              handleFormatCommand('justifyLeft');
+            }
+            break;
+          case 'e':
+            event.preventDefault();
+            if (isEditorFocused) {
+              handleFormatCommand('justifyCenter');
+            }
+            break;
+          case 'r':
+            event.preventDefault();
+            if (isEditorFocused) {
+              handleFormatCommand('justifyRight');
+            }
+            break;
+          case '8':
+            event.preventDefault();
+            if (isEditorFocused) {
+              handleFormatCommand('insertUnorderedList');
+            }
+            break;
+          case '7':
+            event.preventDefault();
+            if (isEditorFocused) {
+              handleFormatCommand('insertOrderedList');
+            }
+            break;
+          // 斜体格式需要特殊处理，因为Ctrl+I已被占用
+          case 'i':
+            event.preventDefault();
+            if (isEditorFocused) {
+              handleFormatCommand('italic');
+            }
+            break;
+        }
+      }
+      // 编辑器焦点下的单独按键快捷键
+      else if (isEditorFocused) {
+        // Tab键缩进处理
+        if (event.key === 'Tab') {
+          event.preventDefault();
+          document.execCommand('insertHTML', false, '&nbsp;&nbsp;&nbsp;&nbsp;');
+        }
+        // Enter键增强
+        if (event.key === 'Enter' && event.shiftKey) {
+          // Shift+Enter插入换行而非段落
+          event.preventDefault();
+          document.execCommand('insertLineBreak');
+        }
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [currentNoteId]);
+
+  // 拖拽事件处理
+  useEffect(() => {
+    const handleDragOver = (event: DragEvent) => {
+      event.preventDefault();
+      if (importDragAreaRef.current) {
+        importDragAreaRef.current.classList.add(styles.dragOver);
+      }
+    };
+
+    const handleDragLeave = (event: DragEvent) => {
+      event.preventDefault();
+      if (importDragAreaRef.current) {
+        importDragAreaRef.current.classList.remove(styles.dragOver);
+      }
+    };
+
+    const handleDrop = (event: DragEvent) => {
+      event.preventDefault();
+      if (importDragAreaRef.current) {
+        importDragAreaRef.current.classList.remove(styles.dragOver);
+      }
+      if (event.dataTransfer) {
+        const files = event.dataTransfer.files;
+        handleImportFiles(files);
+      }
+    };
+
+    const dragArea = importDragAreaRef.current;
+    if (dragArea) {
+      dragArea.addEventListener('dragover', handleDragOver);
+      dragArea.addEventListener('dragleave', handleDragLeave);
+      dragArea.addEventListener('drop', handleDrop);
+    }
+
+    return () => {
+      if (dragArea) {
+        dragArea.removeEventListener('dragover', handleDragOver);
+        dragArea.removeEventListener('dragleave', handleDragLeave);
+        dragArea.removeEventListener('drop', handleDrop);
+      }
+    };
+  }, []);
+
+  // 处理分类切换
+  const handleCategoryChange = (categoryId: string) => {
+    setActiveCategory(categoryId);
+  };
+
+  // 处理标签点击
+  const handleTagClick = (tag: string) => {
+    console.log('按标签筛选:', tag);
+  };
+
+  // 处理笔记项点击
+  const handleNoteItemClick = (noteId: string) => {
+    setCurrentNoteId(noteId);
+  };
+
+  // 监听currentNoteId变化，强制更新编辑器内容和标题
+  useEffect(() => {
+    if (editorRef.current && titleRef.current) {
+      // 直接根据currentNoteId查找笔记并更新内容
+      const note = notesData.find(n => n.id === currentNoteId);
+      if (note) {
+        editorRef.current.innerHTML = `<p class="text-text-primary leading-relaxed">${note.content || '请选择或创建一个笔记开始编辑'}</p>`;
+        titleRef.current.innerText = note.title;
+      } else {
+        editorRef.current.innerHTML = '<p class="text-text-primary leading-relaxed">请选择或创建一个笔记开始编辑</p>';
+        titleRef.current.innerText = '请选择或创建一个笔记开始编辑';
+      }
+    }
+  }, [currentNoteId, notesData]);
+
+  // 处理笔记复选框
+  const handleNoteCheckboxChange = (noteId: string, checked: boolean) => {
+    const newSelectedNotes = new Set(selectedNotes);
+    if (checked) {
+      newSelectedNotes.add(noteId);
+    } else {
+      newSelectedNotes.delete(noteId);
+    }
+    setSelectedNotes(newSelectedNotes);
+  };
+
+  // 处理全选
+  const handleSelectAll = (checked: boolean) => {
+    if (checked) {
+      setSelectedNotes(new Set(notesData.map(note => note.id)));
+    } else {
+      setSelectedNotes(new Set());
+    }
+  };
+
+  // 处理用户菜单
+  const handleUserMenuToggle = () => {
+    setShowUserMenu(!showUserMenu);
+  };
+
+  // 处理用户菜单操作
+  const handleUserMenuAction = (action: string) => {
+    switch (action) {
+      case 'settings':
+        navigate('/settings');
+        break;
+      case 'switch-user':
+        if (confirm('确定要切换用户吗？切换后将返回登录页面。')) {
+          // 清除当前用户的登录状态
+          authService.logout();
+          // 跳转到登录页面
+          navigate('/login');
+        }
+        break;
+      case 'change-password':
+        navigate('/password-change');
+        break;
+      case 'logout':
+        if (confirm('确定要退出登录吗？')) {
+          // 调用logout方法清除登录状态
+          authService.logout();
+          // 跳转到登录页面
+          navigate('/login');
+        }
+        break;
+    }
+    setShowUserMenu(false);
+  };
+
+  // 创建新笔记
+  const handleCreateNewNote = () => {
+    const now = new Date().toISOString().split('T')[0];
+    const currentUser = getCurrentUser();
+    const newNote: NoteData = {
+      id: Date.now().toString(),
+      title: '新笔记',
+      content: '',
+      created: now,
+      updated: now,
+      category: '默认',
+      userId: currentUser.username
+    };
+    
+    // 添加新笔记到数组开头
+    setNotesData(prevNotes => {
+      const updatedNotes = [newNote, ...prevNotes];
+      // 保存到localStorage
+      const userKey = `notesData_${currentUser.username}`;
+      localStorage.setItem(userKey, JSON.stringify(updatedNotes));
+      return updatedNotes;
+    });
+    // 设置新创建的笔记为当前选中的笔记
+    setCurrentNoteId(newNote.id);
+  };
+
+  // 处理保存笔记
+  const handleSaveCurrentNote = () => {
+    if (currentNoteId && editorRef.current && titleRef.current) {
+      // 获取编辑器内容和标题
+      const content = editorRef.current.innerHTML;
+      const title = titleRef.current.innerText.trim() || '无标题';
+      const currentUser = getCurrentUser();
+      
+      // 更新notesData状态
+      setNotesData(prevNotes => {
+        const updatedNotes = prevNotes.map(note => {
+          if (note.id === currentNoteId) {
+            // 更新当前笔记标题、内容和更新时间
+            return {
+              ...note,
+              title: title,
+              content: content,
+              updated: new Date().toISOString().split('T')[0] // 更新为今天的日期
+            };
+          }
+          return note;
+        });
+        
+        // 保存到localStorage，使用用户特定的键
+        const userKey = `notesData_${currentUser.username}`;
+        localStorage.setItem(userKey, JSON.stringify(updatedNotes));
+        return updatedNotes;
+      });
+      
+      console.log('笔记保存成功:', currentNoteId);
+    }
+  };
+
+  // 处理删除笔记
+  const handleDeleteNote = (noteIds: string | string[]) => {
+    // 处理单个ID或多个ID的情况
+    const idsToDelete = typeof noteIds === 'string' ? [noteIds] : noteIds;
+    const confirmMessage = idsToDelete.length > 1 
+      ? `确定要删除这 ${idsToDelete.length} 条笔记吗？` 
+      : '确定要删除这条笔记吗？';
+      
+    if (window.confirm(confirmMessage)) {
+        setNotesData(prevNotes => {
+          const updatedNotes = prevNotes.filter(note => !idsToDelete.includes(note.id));
+          const currentUser = getCurrentUser();
+          const userKey = `notesData_${currentUser.username}`;
+          localStorage.setItem(userKey, JSON.stringify(updatedNotes));
+        return updatedNotes;
+      });
+      // 如果删除的是当前选中的笔记，清空选中状态
+      if (typeof noteIds === 'string' && currentNoteId === noteIds) {
+        setCurrentNoteId('');
+      } else if (Array.isArray(noteIds) && noteIds.includes(currentNoteId)) {
+        setCurrentNoteId('');
+      }
+      // 清空已选笔记集合
+      setSelectedNotes(new Set());
+    }
+  };
+
+  // 处理笔记分类更新
+  const handleNoteCategoryChange = (noteId: string, newCategory: string) => {
+    setNotesData(prevNotes => {
+      const updatedNotes = prevNotes.map(note => {
+        if (note.id === noteId) {
+          return {
+            ...note,
+            category: newCategory,
+            updated: new Date().toISOString().split('T')[0]
+          };
+        }
+        return note;
+      });
+      const currentUser = getCurrentUser();
+      const userKey = `notesData_${currentUser.username}`;
+      localStorage.setItem(userKey, JSON.stringify(updatedNotes));
+      return updatedNotes;
+    });
+  };
+
+  // 处理搜索
+  const handleSearch = (keyword: string) => {
+    setSearchKeyword(keyword);
+    console.log('搜索关键词:', keyword);
+  };
+
+  // 处理格式化命令
+  const handleFormatCommand = (command: string) => {
+    // 确保命令执行前编辑器获得焦点
+    if (editorRef.current) {
+      editorRef.current.focus();
+    }
+    
+    try {
+      // 对于列表命令，先检查当前是否已选中文本
+      if (command === 'insertUnorderedList' || command === 'insertOrderedList') {
+        const selection = window.getSelection();
+        if (!selection || selection.toString().trim() === '') {
+          // 如果没有选中文本，插入一个空段落并应用列表格式
+          document.execCommand('insertParagraph');
+          const range = selection!.getRangeAt(0);
+          const paragraph = (range.commonAncestorContainer as Element).closest('p');
+          if (paragraph) {
+            // 选中整个段落
+            range.selectNodeContents(paragraph);
+          }
+        }
+      }
+      
+      // 执行命令
+      const success = document.execCommand(command, false, undefined);
+      console.log(`Command ${command} executed: ${success}`);
+      
+      // 执行格式化命令后记录状态到撤销栈
+      setTimeout(() => {
+        recordUndo();
+      }, 0);
+    } catch (error) {
+      console.error(`执行命令 ${command} 失败:`, error);
+    }
+  };
+  
+  // 插入图片功能
+  const handleInsertImage = () => {
+    // 创建隐藏的文件输入元素
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = 'image/*';
+    
+    // 设置文件选择事件
+    fileInput.onchange = (event) => {
+      const target = event.target as HTMLInputElement;
+      const file = target.files?.[0];
+      
+      if (file) {
+        const reader = new FileReader();
+        
+        reader.onload = (event) => {
+          const imageUrl = event.target?.result as string;
+          
+          // 确保编辑器获得焦点
+          if (editorRef.current) {
+            editorRef.current.focus();
+          }
+          
+          // 插入图片
+          const selection = window.getSelection();
+          if (selection && selection.rangeCount > 0) {
+            const range = selection.getRangeAt(0);
+            
+            // 创建图片元素
+            const img = document.createElement('img');
+            img.src = imageUrl;
+            img.className = 'max-w-full h-auto';
+            img.alt = '插入的图片';
+            
+            // 替换选中内容或在光标位置插入图片
+            range.deleteContents();
+            range.insertNode(img);
+            
+            // 移动光标到图片后面
+            range.setStartAfter(img);
+            range.setEndAfter(img);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            
+            // 记录到撤销栈
+            recordUndo();
+          }
+        };
+        
+        reader.readAsDataURL(file);
+      }
+    };
+    
+    // 添加到文档并触发点击
+    document.body.appendChild(fileInput);
+    fileInput.click();
+    
+    // 清理
+    document.body.removeChild(fileInput);
+  };
+  
+  // 撤销功能
+  const handleUndo = () => {
+    if (undoStack.length === 0) return;
+    
+    // 获取当前内容
+    const currentContent = editorRef.current?.innerHTML || '';
+    // 保存到重做栈
+    setRedoStack((prev: string[]) => [currentContent, ...prev]);
+    setCanRedo(true);
+    
+    // 从撤销栈弹出最后一个状态
+    const previousContent = undoStack[0];
+    setUndoStack((prev: string[]) => prev.slice(1));
+    setCanUndo(undoStack.length > 1);
+    
+    // 应用上一个状态
+    if (editorRef.current) {
+      editorRef.current.innerHTML = previousContent;
+    }
+  };
+  
+  // 恢复功能
+  const handleRedo = () => {
+    if (redoStack.length === 0) return;
+    
+    // 获取当前内容
+    const currentContent = editorRef.current?.innerHTML || '';
+    // 保存到撤销栈
+    setUndoStack((prev: string[]) => [currentContent, ...prev]);
+    setCanUndo(true);
+    
+    // 从重做栈弹出最后一个状态
+    const nextContent = redoStack[0];
+    setRedoStack((prev: string[]) => prev.slice(1));
+    setCanRedo(redoStack.length > 1);
+    
+    // 应用下一个状态
+    if (editorRef.current) {
+      editorRef.current.innerHTML = nextContent;
+    }
+  };
+  
+  // 记录操作到撤销栈
+  const recordUndo = () => {
+    if (!editorRef.current) return;
+    
+    const currentContent = editorRef.current.innerHTML;
+    // 限制栈大小，避免内存占用过大
+    const newUndoStack = [currentContent, ...undoStack].slice(0, 30);
+    setUndoStack(newUndoStack);
+    setCanUndo(true);
+    // 清空重做栈
+    setRedoStack([]);
+    setCanRedo(false);
+  };
+
+  // 处理导入文件
+  const [importedFiles, setImportedFiles] = useState<File[]>([]);
+  
+  const handleImportFiles = (files: FileList | null) => {
+    if (files) {
+      const docxFiles = Array.from(files).filter(file => file.name.endsWith('.docx'));
+      setImportedFiles(docxFiles);
+      console.log('导入的Word文件:', docxFiles);
+    }
+  };
+
+  // 从Word文档中提取内容
+  const extractContentFromWord = (file: File): Promise<{ title: string; content: string }> => {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = async (event) => {
+        try {
+          // 使用mammoth库解析Word文档
+          const arrayBuffer = event.target?.result as ArrayBuffer;
+          
+          // 使用convertToHtml而不是extractRawText，以保留格式和图片
+          const result = await mammoth.convertToHtml({
+            arrayBuffer: arrayBuffer
+          }, {
+            // 配置图片处理函数
+            convertImage: mammoth.images.imgElement(function(image) {
+              return image.read('base64').then(function(imageBuffer) {
+                // mammoth库返回的imageBuffer已经是base64字符串
+                const contentType = image.contentType || 'image/png';
+                return {
+                  src: `data:${contentType};base64,${imageBuffer}`
+                };
+              });
+            })
+          });
+          
+          // 使用文件名作为标题
+          const title = file.name.replace('.docx', '');
+          
+          // 获取HTML内容，包含格式和图片
+          let content = result.value;
+          
+          // 添加样式以确保导入的内容格式良好
+          content = `<div class="imported-word-content">${content}</div>`;
+          
+          resolve({ title, content });
+        } catch (error) {
+          console.error('解析Word文档失败:', error);
+          // 失败时使用文件名作为标题，提供错误信息
+          const title = file.name.replace('.docx', '');
+          const content = `从Word文档 ${file.name} 导入时发生错误\n\n错误信息: ${error instanceof Error ? error.message : '未知错误'}\n\n请尝试其他格式或检查文档是否损坏。`;
+          resolve({ title, content });
+        }
+      };
+      reader.readAsArrayBuffer(file);
+    });
+  };
+
+  // 开始导入
+  const handleStartImport = async () => {
+    if (importedFiles.length === 0) {
+      alert('请先选择要导入的Word文档');
+      return;
+    }
+    
+    setIsImporting(true);
+    setImportProgress(0);
+    
+    try {
+      const newNotes: NoteData[] = [];
+      const step = 100 / importedFiles.length;
+      
+      for (let i = 0; i < importedFiles.length; i++) {
+        const file = importedFiles[i];
+        const { title, content } = await extractContentFromWord(file);
+        
+        const newNote: NoteData = {
+          id: Date.now().toString() + i,
+          title,
+          content,
+          created: new Date().toISOString(),
+          updated: new Date().toISOString(),
+          category: '导入笔记',
+          userId: 'current-user' // 临时用户ID，实际应用中应使用真实用户ID
+        };
+        
+        newNotes.push(newNote);
+        setImportProgress(Math.floor((i + 1) * step));
+        
+        // 模拟处理延迟
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+      
+      // 添加新笔记到现有笔记列表
+      setNotesData(prev => [...prev, ...newNotes]);
+      alert(`成功导入 ${newNotes.length} 个Word文档`);
+    } catch (error) {
+      console.error('导入失败:', error);
+      alert('导入失败，请重试');
+    } finally {
+      setIsImporting(false);
+      setShowImportModal(false);
+      setImportedFiles([]);
+    }
+  };
+
+  // 开始导出
+  const handleStartExport = async () => {
+    let notesToExport: NoteData[] = [];
+    
+    // 根据选择的导出范围确定要导出的笔记
+    if (exportScope === 'selected') {
+      // 将selectedNotes（Set<string>）转换为NoteData[]
+      notesToExport = Array.from(selectedNotes).map(noteId => 
+        notesData.find(note => note.id === noteId)
+      ).filter((note): note is NoteData => note !== undefined);
+      
+      if (notesToExport.length === 0) {
+        alert('请先选择要导出的笔记');
+        return;
+      }
+    } else if (exportScope === 'current-category') {
+      if (activeCategory === 'recent') {
+        notesToExport = [...notesData]
+          .sort((a, b) => new Date(b.updated).getTime() - new Date(a.updated).getTime())
+          .slice(0, 5);
+      } else if (activeCategory === 'work') {
+        notesToExport = notesData.filter(note => note.category === '工作');
+      } else if (activeCategory === 'study') {
+        notesToExport = notesData.filter(note => note.category === '学习');
+      } else if (activeCategory === 'life') {
+        notesToExport = notesData.filter(note => note.category === '生活');
+      } else if (activeCategory === 'imported') {
+        notesToExport = notesData.filter(note => note.category === '导入笔记');
+      } else {
+        // 自定义分类
+        const category = categoriesData.find(cat => cat.id === activeCategory);
+        if (category) {
+          notesToExport = notesData.filter(note => note.category === category.name);
+        } else {
+          notesToExport = notesData;
+        }
+      }
+    } else if (exportScope === 'all') {
+      notesToExport = notesData;
+    }
+    
+    if (notesToExport.length === 0) {
+      alert('没有可导出的笔记');
+      return;
+    }
+    
+    setIsExporting(true);
+    setExportProgress(0);
+    
+    try {
+      const step = 100 / notesToExport.length;
+      
+      // 导出每个笔记为单独的Word文档
+      for (let i = 0; i < notesToExport.length; i++) {
+        const note = notesToExport[i];
+        await exportNoteToWord(note);
+        setExportProgress(Math.floor((i + 1) * step));
+        
+        // 模拟处理延迟
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+      
+      alert(`成功导出 ${notesToExport.length} 个笔记为Word文档`);
+    } catch (error) {
+      console.error('导出失败:', error);
+      alert('导出失败，请重试');
+    } finally {
+      setIsExporting(false);
+      setShowExportModal(false);
+    }
+  };
+
+  // 将笔记导出为Word文档
+  const exportNoteToWord = async (note: NoteData) => {
+    // 清理文件名，移除特殊字符 - 移到外层作用域
+    const sanitizeFileName = (name: string) => {
+      return name.replace(/[\\/:*?"<>|]/g, '_').trim();
+    };
+    
+    // 提取纯文本的辅助函数 - 保留用于备选方案
+    const extractTextFromHtml = (html: string) => {
+      const tempDiv = document.createElement('div');
+      tempDiv.innerHTML = html;
+      return tempDiv.textContent || tempDiv.innerText || '';
+    };
+    
+    // 将图片URL转换为base64
+    const imageUrlToBase64 = async (url: string): Promise<string | null> => {
+      try {
+        // 处理Data URL
+        if (url.startsWith('data:')) {
+          return url;
+        }
+        
+        // 获取图片数据
+        const response = await fetch(url);
+        if (!response.ok) {
+          throw new Error(`无法加载图片: ${url}`);
+        }
+        
+        const blob = await response.blob();
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            resolve(reader.result as string);
+          };
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+      } catch (error) {
+        console.error('图片转换失败:', error);
+        return null;
+      }
+    };
+    
+    // HTML到Word格式转换的函数
+    const htmlToDocxElements = async (html: string) => {
+      const tempDiv = document.createElement('div');
+      tempDiv.innerHTML = html;
+      
+      const elements: Paragraph[] = [];
+      let currentBold = false;
+      let currentItalic = false;
+      let currentUnderline = false;
+      
+      // 处理HTML元素并转换为Word格式
+      const processNode = async (node: Node): Promise<void> => {
+        if (node.nodeType === Node.TEXT_NODE) {
+          if (node.textContent) {
+            const textRun = new TextRun({
+              text: node.textContent,
+              bold: currentBold,
+              italics: currentItalic,
+              underline: currentUnderline ? {} : undefined,
+              size: 24,
+            });
+            
+            elements.push(new Paragraph({
+              children: [textRun],
+              spacing: {
+                after: 0,
+              }
+            }));
+          }
+        } else if (node.nodeType === Node.ELEMENT_NODE) {
+          const element = node as HTMLElement;
+          const tagName = element.tagName.toLowerCase();
+          
+          // 保存当前样式状态
+          const prevBold = currentBold;
+          const prevItalic = currentItalic;
+          const prevUnderline = currentUnderline;
+          
+          // 处理不同的标签
+          switch (tagName) {
+            case 'img':
+              // 处理图片
+              const src = element.getAttribute('src');
+              if (src) {
+                try {
+                  const base64 = await imageUrlToBase64(src);
+                  if (base64) {
+                    // 从base64获取图片数据
+                    const base64Image = base64.split(',')[1];
+                    
+                    // 添加图片前先添加一个空行
+                    elements.push(new Paragraph({}));
+                    
+                    // 创建图片段落
+                    const imageParagraph = new Paragraph({
+                      children: [],
+                      spacing: {
+                        after: 150,
+                      },
+                    });
+                    
+                    // 添加图片到文档（注意：docx库的图片处理在浏览器环境可能有限制）
+                    try {
+                      // 尝试直接添加图片
+                      // 修正ImageRun的参数格式
+                      const imageRun = new ImageRun({
+                        data: base64Image,
+                        transformation: {
+                          width: 400,
+                          height: 300,
+                        },
+                        type: 'jpg', // 添加必要的类型信息
+                      });
+                      imageParagraph.addChildElement(imageRun);
+                    } catch (imgError) {
+                      console.warn('无法添加图片，使用替代文本:', imgError);
+                      // 如果图片添加失败，添加替代文本
+                      imageParagraph.addChildElement(new TextRun({
+                        text: '[图片: 无法加载]',
+                        italics: true,
+                        color: '999999',
+                        size: 20,
+                      }));
+                    }
+                    
+                    elements.push(imageParagraph);
+                  } else {
+                    // 添加图片加载失败的提示
+                    elements.push(new Paragraph({
+                      children: [new TextRun({
+                        text: '[图片: 加载失败]',
+                        italics: true,
+                        color: 'FF0000',
+                        size: 20,
+                      })],
+                      spacing: { after: 100 }
+                    }));
+                  }
+                } catch (error) {
+                  console.error('处理图片时出错:', error);
+                  // 添加错误提示
+                  elements.push(new Paragraph({
+                    children: [new TextRun({
+                      text: '[图片: 处理错误]',
+                      italics: true,
+                      color: 'FF0000',
+                      size: 20,
+                    })],
+                    spacing: { after: 100 }
+                  }));
+                }
+              }
+              break;
+              
+            case 'br':
+              // 添加换行段落
+              elements.push(new Paragraph({}));
+              break;
+              
+            case 'p':
+            case 'div':
+              // 添加新段落
+              const hasChildren = Array.from(node.childNodes).some(child => 
+                child.nodeType === Node.TEXT_NODE && child.textContent?.trim() !== '' ||
+                child.nodeType === Node.ELEMENT_NODE
+              );
+              
+              if (hasChildren) {
+                // 处理子节点
+                const startIndex = elements.length;
+                for (const child of node.childNodes) {
+                  await processNode(child);
+                }
+                
+                // 为段落添加适当的间距
+                if (startIndex < elements.length) {
+                  // 使用正确的方式设置段落间距
+                  const lastParagraph = elements[elements.length - 1];
+                  // 检查是否可以使用段落属性设置间距
+                  (lastParagraph as any).spacing = {
+                    after: 100,
+                  };
+                }
+              }
+              break;
+              
+            case 'strong':
+            case 'b':
+              currentBold = true;
+              for (const child of node.childNodes) {
+                await processNode(child);
+              }
+              break;
+              
+            case 'em':
+            case 'i':
+              currentItalic = true;
+              for (const child of node.childNodes) {
+                await processNode(child);
+              }
+              break;
+              
+            case 'u':
+              currentUnderline = true;
+              for (const child of node.childNodes) {
+                await processNode(child);
+              }
+              break;
+              
+            case 'h1':
+              // 添加标题1
+              const h1Text = extractTextFromHtml(element.innerHTML);
+              if (h1Text.trim()) {
+                elements.push(new Paragraph({
+                  children: [new TextRun({ text: h1Text, bold: true, size: 32 })],
+                  heading: 'Heading1',
+                  spacing: { after: 200 }
+                }));
+              }
+              break;
+              
+            case 'h2':
+              // 添加标题2
+              const h2Text = extractTextFromHtml(element.innerHTML);
+              if (h2Text.trim()) {
+                elements.push(new Paragraph({
+                  children: [new TextRun({ text: h2Text, bold: true, size: 28 })],
+                  heading: 'Heading2',
+                  spacing: { after: 150 }
+                }));
+              }
+              break;
+              
+            case 'h3':
+              // 添加标题3
+              const h3Text = extractTextFromHtml(element.innerHTML);
+              if (h3Text.trim()) {
+                elements.push(new Paragraph({
+                  children: [new TextRun({ text: h3Text, bold: true, size: 24 })],
+                  heading: 'Heading3',
+                  spacing: { after: 120 }
+                }));
+              }
+              break;
+              
+            case 'ul':
+            case 'ol':
+              // 处理列表，但暂时简化为段落
+              for (const child of node.childNodes) {
+                await processNode(child);
+              }
+              break;
+              
+            case 'li':
+              // 处理列表项，添加项目符号前缀
+              const liText = extractTextFromHtml(element.innerHTML);
+              if (liText.trim()) {
+                // 使用类型断言避免spacing属性类型错误
+                const liParagraph = new Paragraph({
+                  children: [new TextRun({ text: `• ${liText}`, size: 24 })],
+                });
+                (liParagraph as any).spacing = { after: 80 };
+                elements.push(liParagraph);
+              }
+              break;
+              
+            default:
+              // 处理其他标签的子节点
+              for (const child of node.childNodes) {
+                await processNode(child);
+              }
+          }
+          
+          // 恢复之前的样式状态
+          currentBold = prevBold;
+          currentItalic = prevItalic;
+          currentUnderline = prevUnderline;
+        }
+      };
+      
+      // 处理所有子节点
+      for (const child of tempDiv.childNodes) {
+        await processNode(child);
+      }
+      
+      // 确保至少有一个段落
+      if (elements.length === 0) {
+        // 使用类型断言避免spacing属性类型错误
+        const emptyParagraph = new Paragraph({
+          children: [new TextRun({ text: ' ', size: 24 })],
+        });
+        (emptyParagraph as any).spacing = { after: 100 };
+        elements.push(emptyParagraph);
+      }
+      
+      return elements;
+    };
+    
+    try {
+      const safeTitle = sanitizeFileName(note.title);
+      const contentParagraphs = await htmlToDocxElements(note.content);
+      
+      // 创建Word文档
+      const doc = new Document({
+        sections: [{
+          properties: {},
+          children: [
+            // 标题
+            new Paragraph({
+              text: note.title,
+              heading: 'Heading1',
+              spacing: {
+                after: 200,
+              },
+              children: [
+                new TextRun({
+                  text: note.title,
+                  bold: true,
+                  size: 32,
+                }),
+              ],
+            }),
+            // 创建时间
+            new Paragraph({
+              text: `创建时间: ${new Date(note.created).toLocaleString()}`,
+              spacing: {
+                after: 100,
+              },
+              children: [
+                new TextRun({
+                  text: `创建时间: ${new Date(note.created).toLocaleString()}`,
+                  size: 20,
+                  color: '666666',
+                }),
+              ],
+            }),
+            // 更新时间
+            new Paragraph({
+              text: `更新时间: ${new Date(note.updated).toLocaleString()}`,
+              spacing: {
+                after: 200,
+              },
+              children: [
+                new TextRun({
+                  text: `更新时间: ${new Date(note.updated).toLocaleString()}`,
+                  size: 20,
+                  color: '666666',
+                }),
+              ],
+            }),
+            // 内容 - 保留格式的段落
+            ...contentParagraphs,
+          ],
+        }],
+      });
+      
+      // 使用浏览器兼容的方式生成Word文件 - 使用toBlob替代toBuffer
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        try {
+          // 使用docx库的浏览器兼容API
+          Packer.toBlob(doc).then(resolve).catch(reject);
+        } catch (err) {
+          reject(err);
+        }
+      });
+      
+      // 下载文件
+      saveAs(blob, `${safeTitle}.docx`);
+      
+      console.log('笔记导出成功:', safeTitle);
+    } catch (error) {
+      console.error('导出笔记时出错:', error);
+      // 如果仍然失败，尝试使用更简单的文本导出作为备选方案
+      try {
+        const simpleContent = `标题: ${note.title}\n\n创建时间: ${new Date(note.created).toLocaleString()}\n更新时间: ${new Date(note.updated).toLocaleString()}\n\n内容:\n${extractTextFromHtml(note.content)}`;
+        const textBlob = new Blob([simpleContent], { type: 'text/plain;charset=utf-8' });
+        saveAs(textBlob, `${sanitizeFileName(note.title)}.txt`);
+        console.log('已作为文本文件导出:', sanitizeFileName(note.title));
+      } catch (fallbackError) {
+        console.error('备选导出方案也失败:', fallbackError);
+        throw error; // 重新抛出原始错误
+      }
+    }
+  };
+
+  // 处理排序
+  const handleSort = (field: string) => {
+    const newDirection = sortField === field && sortDirection === 'asc' ? 'desc' : 'asc';
+    setSortField(field);
+    setSortDirection(newDirection);
+    console.log('按字段排序:', field, newDirection);
+  };
+
+  // 获取当前笔记
+  const currentNote = notesData.find(note => note.id === currentNoteId);
+  const allSelected = selectedNotes.size === notesData.length;
+  const someSelected = selectedNotes.size > 0;
+
+  return (
+    <div className={styles.pageWrapper}>
+      {/* 顶部导航栏 */}
+      <header className="fixed top-0 left-0 right-0 bg-bg-primary border-b border-border-color h-16 flex items-center px-6 z-50">
+        <div className="flex items-center space-x-4">
+          {/* Logo */}
+          <div className="flex items-center space-x-2">
+            <i className="fas fa-sticky-note text-primary text-xl"></i>
+            <span className="text-lg font-semibold text-text-primary">本地笔记</span>
+          </div>
+          
+          {/* 主要操作按钮 */}
+          <div className="flex items-center space-x-2">
+            <button 
+              onClick={handleCreateNewNote}
+              className={`flex items-center space-x-2 px-4 py-2 bg-primary text-white rounded-lg ${styles.btnHover}`}
+            >
+              <i className="fas fa-plus text-sm"></i>
+              <span className="text-sm">新建笔记</span>
+            </button>
+            
+            <div>
+              <button 
+                onClick={() => setShowImportModal(true)}
+                className="flex items-center space-x-2 px-4 py-2 bg-bg-secondary text-text-primary rounded-lg hover:bg-gray-200 transition-colors"
+              >
+                <i className="fas fa-upload text-sm"></i>
+                <span className="text-sm">导入</span>
+              </button>
+            </div>
+            
+            <div>
+              <button 
+                onClick={() => setShowExportModal(true)}
+                className="flex items-center space-x-2 px-4 py-2 bg-bg-secondary text-text-primary rounded-lg hover:bg-gray-200 transition-colors"
+              >
+                <i className="fas fa-download text-sm"></i>
+                <span className="text-sm">导出</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        
+        <div className="flex items-center space-x-4 ml-auto">
+          {/* 搜索框 */}
+          <div className="relative">
+            <input 
+              type="text" 
+              id="search-input"
+              placeholder="搜索笔记..." 
+              value={searchKeyword}
+              onChange={(e) => handleSearch(e.target.value)}
+              className={`w-80 px-4 py-2 pl-10 bg-bg-secondary border border-border-color rounded-lg ${styles.searchFocus} text-sm`}
+            />
+            <i className="fas fa-search absolute left-3 top-1/2 transform -translate-y-1/2 text-text-light text-sm"></i>
+          </div>
+          
+          {/* 用户信息 */}
+          <div className="relative">
+            <button 
+              id="user-menu-btn"
+              onClick={handleUserMenuToggle}
+              className="flex items-center space-x-2 px-3 py-2 rounded-lg hover:bg-bg-secondary transition-colors"
+            >
+              <div className="w-8 h-8 bg-primary rounded-full flex items-center justify-center">
+                <i className="fas fa-user text-white text-sm"></i>
+              </div>
+              <span className="text-sm text-text-primary">{getCurrentUser().username || '用户名'}</span>
+              <i className="fas fa-chevron-down text-text-light text-xs"></i>
+            </button>
+            
+            {/* 用户菜单下拉 */}
+            <div 
+              id="user-menu-dropdown"
+              className={`${styles.userMenuDropdown} ${showUserMenu ? styles.show : ''}`}
+            >
+              <button 
+                onClick={() => handleUserMenuAction('settings')}
+                className={styles.dropdownItem}
+              >
+                <i className="fas fa-cog"></i>
+                <span>设置</span>
+              </button>
+              <button 
+                onClick={() => handleUserMenuAction('switch-user')}
+                className={styles.dropdownItem}
+              >
+                <i className="fas fa-exchange-alt"></i>
+                <span>切换用户</span>
+              </button>
+              <button 
+                onClick={() => handleUserMenuAction('change-password')}
+                className={styles.dropdownItem}
+              >
+                <i className="fas fa-key"></i>
+                <span>修改密码</span>
+              </button>
+              <div className="border-t border-border-color"></div>
+              <button 
+                onClick={() => handleUserMenuAction('logout')}
+                className={`${styles.dropdownItem} text-danger`}
+              >
+                <i className="fas fa-sign-out-alt"></i>
+                <span>退出登录</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div className="flex pt-16">
+        {/* 左侧分类菜单 */}
+        <aside className={`w-60 bg-bg-primary border-r border-border-color min-h-screen ${styles.sidebarTransition}`}>
+          <div className="p-4">
+            {/* 系统分类 */}
+            <div className="mb-6">
+              <h3 className="text-xs font-semibold text-text-light uppercase tracking-wider mb-3">系统分类</h3>
+              <div className="space-y-1">
+                {categoriesData.slice(0, 3).map((category) => (
+                  <div 
+                    key={category.id}
+                    onClick={() => handleCategoryChange(category.id)}
+                    className={`${styles.categoryItem} ${activeCategory === category.id ? styles.active : 'text-text-secondary'} flex items-center space-x-3 px-3 py-2 text-sm cursor-pointer`}
+                  >
+                    <i className={`${category.icon} w-4`}></i>
+                    <span>{category.name}</span>
+                    <span className={`ml-auto text-xs px-2 py-1 rounded-full ${activeCategory === category.id ? 'bg-primary text-white' : 'bg-bg-secondary text-text-secondary'}`}>
+                      {category.count}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            
+            {/* 自定义分类 */}
+            <div className="mb-6">
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="text-xs font-semibold text-text-light uppercase tracking-wider">自定义分类</h3>
+                <button 
+                  onClick={() => setShowAddCategoryModal(true)}
+                  className="text-text-light hover:text-primary transition-colors p-1 rounded"
+                  title="新建分类"
+                >
+                  <i className="fas fa-plus text-xs"></i>
+                </button>
+              </div>
+              <div className="space-y-1">
+                {categoriesData.slice(6).map((category) => (
+                  <div 
+                    key={category.id}
+                    onClick={() => handleCategoryChange(category.id)}
+                    className={`${styles.categoryItem} ${activeCategory === category.id ? styles.active : 'text-text-secondary'} flex items-center space-x-3 px-3 py-2 text-sm cursor-pointer`}
+                  >
+                    <i className={`${category.icon} w-4`}></i>
+                    <span>{category.name}</span>
+                    <span className={`ml-auto text-xs px-2 py-1 rounded-full ${activeCategory === category.id ? 'bg-primary text-white' : 'bg-bg-secondary text-text-secondary'}`}>
+                      {category.count}
+                    </span>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteCustomCategory(category.id);
+                      }}
+                      className="ml-2 text-text-light hover:text-danger p-1 rounded"
+                      title="删除分类"
+                    >
+                      <i className="fas fa-times text-xs"></i>
+                    </button>
+                  </div>
+                ))}
+                
+                {/* 工作、学习、生活分类 */}
+                {categoriesData.slice(3, 6).map((category) => (
+                  <div 
+                    key={category.id}
+                    onClick={() => handleCategoryChange(category.id)}
+                    className={`${styles.categoryItem} ${activeCategory === category.id ? styles.active : 'text-text-secondary'} flex items-center space-x-3 px-3 py-2 text-sm cursor-pointer`}
+                  >
+                    <i className={`${category.icon} w-4`}></i>
+                    <span>{category.name}</span>
+                    <span className={`ml-auto text-xs px-2 py-1 rounded-full ${activeCategory === category.id ? 'bg-primary text-white' : 'bg-bg-secondary text-text-secondary'}`}>
+                      {category.count}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            
+            {/* 标签 */}
+            <div>
+              <h3 className="text-xs font-semibold text-text-light uppercase tracking-wider mb-3">标签</h3>
+              <div className="flex flex-wrap gap-2">
+                {tagsData.map((tag) => (
+                  <span 
+                    key={tag}
+                    onClick={() => handleTagClick(tag)}
+                    className="px-2 py-1 bg-bg-secondary text-text-secondary text-xs rounded-full cursor-pointer hover:bg-primary hover:text-white transition-colors"
+                  >
+                    #{tag}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        {/* 中间笔记列表 */}
+        <main className="w-96 bg-bg-primary border-r border-border-color min-h-screen">
+          <div className="p-4 border-b border-border-color">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-lg font-semibold text-text-primary">笔记列表</h2>
+              <div className="flex items-center space-x-2">
+                <button onClick={handleCreateNewNote} className="p-2 text-text-light hover:text-primary transition-colors">
+                  <i className="fas fa-plus text-sm"></i>
+                </button>
+                <button 
+                  onClick={() => selectedNotes.size > 0 && handleDeleteNote(Array.from(selectedNotes))}
+                  disabled={selectedNotes.size === 0}
+                  className="p-2 text-text-light hover:text-danger transition-colors disabled:opacity-50"
+                >
+                  <i className="fas fa-trash text-sm"></i>
+                </button>
+                <button className="p-2 text-text-light hover:text-primary transition-colors">
+                  <i className="fas fa-filter text-sm"></i>
+                </button>
+                <button className="p-2 text-text-light hover:text-primary transition-colors">
+                  <i className="fas fa-sort text-sm"></i>
+                </button>
+              </div>
+            </div>
+            
+            {/* 笔记列表头部 */}
+            <div className="flex items-center px-3 py-2 text-xs font-medium text-text-light border-b border-border-color">
+              <div className="w-8">
+                <input 
+                  type="checkbox" 
+                  checked={allSelected}
+                  ref={(input) => {
+                    if (input) input.indeterminate = someSelected && !allSelected;
+                  }}
+                  onChange={(e) => handleSelectAll(e.target.checked)}
+                  className="rounded border-border-color"
+                />
+              </div>
+              <div 
+                onClick={() => handleSort('title')}
+                className="flex-1 cursor-pointer hover:text-primary"
+              >
+                <span>标题</span>
+                <i className="fas fa-sort ml-1 text-xs"></i>
+              </div>
+              <div 
+                onClick={() => handleSort('updated')}
+                className="w-32 cursor-pointer hover:text-primary"
+              >
+                <span>修改时间</span>
+                <i className="fas fa-sort ml-1 text-xs"></i>
+              </div>
+              <div 
+                onClick={() => handleSort('category')}
+                className="w-20 cursor-pointer hover:text-primary"
+              >
+                <span>分类</span>
+                <i className="fas fa-sort ml-1 text-xs"></i>
+              </div>
+            </div>
+          </div>
+          
+          {/* 笔记列表内容 */}
+            <div className="overflow-y-auto max-h-screen">
+              {filteredNotes.length > 0 ? (
+                filteredNotes.map((note) => (
+                  <div 
+                    key={note.id}
+                    onClick={() => handleNoteItemClick(note.id)}
+                    className={`${styles.noteItemHover} flex items-center px-3 py-3 border-b border-border-color cursor-pointer ${currentNoteId === note.id ? 'bg-blue-50' : ''}`}
+                  >
+                    <div className="w-8">
+                      <input 
+                        type="checkbox" 
+                        checked={selectedNotes.has(note.id)}
+                        onChange={(e) => handleNoteCheckboxChange(note.id, e.target.checked)}
+                        onClick={(e) => e.stopPropagation()}
+                        className="rounded border-border-color"
+                      />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <h3 className="text-sm font-medium text-text-primary truncate">{note.title}</h3>
+                      <p className="text-xs text-text-secondary truncate mt-1">{note.content}</p>
+                    </div>
+                    <div className="w-32 text-xs text-text-secondary">{note.updated}</div>
+                    <div className="w-20">
+                      <span className={`px-2 py-1 text-white text-xs rounded-full ${
+                        note.category === '工作' ? 'bg-primary' : 
+                        note.category === '学习' ? 'bg-secondary' : 'bg-warning'
+                      }`}>
+                        {note.category}
+                      </span>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <div className="flex items-center justify-center h-32 text-text-light">
+                  暂无笔记
+                </div>
+              )}
+            </div>
+        </main>
+
+        {/* 右侧编辑区 */}
+        <section className="flex-1 bg-bg-primary min-h-screen">
+          {/* 编辑器工具栏 */}
+          <div className={`${styles.editorToolbar} flex items-center space-x-4 px-6 py-3`}>
+            <div className="flex items-center space-x-2">
+              <button 
+                onClick={() => handleFormatCommand('bold')}
+                className="p-2 text-text-secondary hover:text-primary hover:bg-bg-secondary rounded transition-colors"
+              >
+                <i className="fas fa-bold text-sm"></i>
+              </button>
+              <button 
+                onClick={() => handleFormatCommand('italic')}
+                className="p-2 text-text-secondary hover:text-primary hover:bg-bg-secondary rounded transition-colors"
+              >
+                <i className="fas fa-italic text-sm"></i>
+              </button>
+              <button 
+                onClick={() => handleFormatCommand('underline')}
+                className="p-2 text-text-secondary hover:text-primary hover:bg-bg-secondary rounded transition-colors"
+              >
+                <i className="fas fa-underline text-sm"></i>
+              </button>
+              <div className="w-px h-6 bg-border-color"></div>
+              <button 
+                onClick={() => handleUndo()}
+                disabled={!canUndo}
+                className={`p-2 hover:bg-bg-secondary rounded transition-colors ${canUndo ? 'text-text-secondary hover:text-primary' : 'text-text-light cursor-not-allowed'}`}
+                title="撤销 (Ctrl+Z)"
+              >
+                <i className="fas fa-undo text-sm"></i>
+              </button>
+              <button 
+                onClick={() => handleRedo()}
+                disabled={!canRedo}
+                className={`p-2 hover:bg-bg-secondary rounded transition-colors ${canRedo ? 'text-text-secondary hover:text-primary' : 'text-text-light cursor-not-allowed'}`}
+                title="恢复 (Ctrl+Y)"
+              >
+                <i className="fas fa-redo text-sm"></i>
+              </button>
+              <div className="w-px h-6 bg-border-color"></div>
+              <button 
+                onClick={() => handleFormatCommand('justifyLeft')}
+                className="p-2 text-text-secondary hover:text-primary hover:bg-bg-secondary rounded transition-colors"
+              >
+                <i className="fas fa-align-left text-sm"></i>
+              </button>
+              <button 
+                onClick={() => handleFormatCommand('justifyCenter')}
+                className="p-2 text-text-secondary hover:text-primary hover:bg-bg-secondary rounded transition-colors"
+              >
+                <i className="fas fa-align-center text-sm"></i>
+              </button>
+              <button 
+                onClick={() => handleFormatCommand('justifyRight')}
+                className="p-2 text-text-secondary hover:text-primary hover:bg-bg-secondary rounded transition-colors"
+              >
+                <i className="fas fa-align-right text-sm"></i>
+              </button>
+              <div className="w-px h-6 bg-border-color"></div>
+              <button 
+                onClick={() => handleFormatCommand('insertUnorderedList')}
+                className="p-2 text-text-secondary hover:text-primary hover:bg-bg-secondary rounded transition-colors"
+              >
+                <i className="fas fa-list-ul text-sm"></i>
+              </button>
+              <button 
+                onClick={() => handleFormatCommand('insertOrderedList')}
+                className="p-2 text-text-secondary hover:text-primary hover:bg-bg-secondary rounded transition-colors"
+              >
+                <i className="fas fa-list-ol text-sm"></i>
+              </button>
+              <div className="w-px h-6 bg-border-color"></div>
+              <button 
+                onClick={handleInsertImage}
+                className="p-2 text-text-secondary hover:text-primary hover:bg-bg-secondary rounded transition-colors"
+                title="插入图片"
+              >
+                <i className="fas fa-image text-sm"></i>
+              </button>
+              <button className="p-2 text-text-secondary hover:text-primary hover:bg-bg-secondary rounded transition-colors">
+                <i className="fas fa-table text-sm"></i>
+              </button>
+              <div className="w-px h-6 bg-border-color"></div>
+              <button 
+                onClick={() => setShowShortcutsHelp(true)}
+                className="p-2 text-text-secondary hover:text-primary hover:bg-bg-secondary rounded transition-colors relative"
+                title="快捷键帮助"
+              >
+                <i className="fas fa-keyboard text-sm"></i>
+              </button>
+            </div>
+            
+            <div className="ml-auto flex items-center space-x-2">
+              <span className="text-xs text-text-light">字数：1,234</span>
+              <button 
+                onClick={handleSaveCurrentNote}
+                className={`px-4 py-2 bg-primary text-white rounded-lg text-sm ${styles.btnHover}`}
+              >
+                <i className="fas fa-save mr-1"></i>保存
+              </button>
+            </div>
+          </div>
+          
+          {/* 编辑器内容区 */}
+          <div className={`${styles.editorContent} p-6`}>
+            <div className="mb-6">
+              <h1 
+                ref={titleRef}
+                className="text-2xl font-bold text-text-primary mb-2 outline-none"
+                contentEditable="true"
+                suppressContentEditableWarning={true}
+                onInput={() => {
+                  // 记录操作到撤销栈
+                  recordUndo();
+                }}
+                onFocus={(e) => {
+                  // 防止空标题
+                  if (e.currentTarget.innerText.trim() === '') {
+                    e.currentTarget.innerText = '新笔记';
+                  }
+                }}
+              >
+                {currentNote?.title || '学习笔记 - React Hooks详解'}
+              </h1>
+              <div className="flex items-center space-x-4 text-sm text-text-light">
+                <span>
+                  <i className="fas fa-calendar mr-1"></i>创建于：
+                  <span>{currentNote?.created || '2024-01-10'}</span>
+                </span>
+                <span>
+                  <i className="fas fa-edit mr-1"></i>修改于：
+                  <span>{currentNote?.updated || '2024-01-14'}</span>
+                </span>
+                <span>
+                  <i className="fas fa-folder mr-1"></i>分类：
+                  {currentNote ? (
+                    <select 
+                      value={currentNote.category} 
+                      onChange={(e) => handleNoteCategoryChange(currentNote.id, e.target.value)}
+                      className="ml-1 text-sm border border-border-color rounded px-2 py-0.5 bg-bg-primary"
+                    >
+                      <option value="工作">工作</option>
+                      <option value="学习">学习</option>
+                      <option value="生活">生活</option>
+                      {customCategories.map(category => (
+                        <option key={category.id} value={category.name}>{category.name}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span>学习</span>
+                  )}
+                </span>
+              </div>
+            </div>
+            
+            <div 
+              ref={editorRef}
+              className="prose prose-gray max-w-none" 
+              contentEditable="true"
+              onInput={() => {
+                // 记录操作到撤销栈
+                recordUndo();
+              }}
+            ></div>
+          </div>
+        </section>
+  </div>
+
+  {/* 快捷键帮助模态框 */}
+  <div className={`${styles.modalOverlay} ${showShortcutsHelp ? styles.show : ''}`}>
+    <div className={styles.modalContent} style={{ maxWidth: '700px' }}>
+      <div className="p-6">
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="text-lg font-semibold text-text-primary">快捷键帮助</h3>
+          <button 
+            onClick={() => setShowShortcutsHelp(false)}
+            className="text-text-light hover:text-text-primary"
+          >
+            <i className="fas fa-times"></i>
+          </button>
+        </div>
+        
+        <div className="space-y-6">
+          {/* 笔记管理快捷键 */}
+          <div>
+            <h4 className="text-md font-medium text-text-primary mb-3">笔记管理</h4>
+            <table className="w-full text-sm">
+              <tbody>
+                <tr className="border-b border-border-color">
+                  <td className="py-3 font-medium">Ctrl + N</td>
+                  <td className="py-3 text-text-secondary">新建笔记</td>
+                </tr>
+                <tr className="border-b border-border-color">
+                  <td className="py-3 font-medium">Ctrl + S</td>
+                  <td className="py-3 text-text-secondary">保存笔记</td>
+                </tr>
+                <tr className="border-b border-border-color">
+                  <td className="py-3 font-medium">Ctrl + Backspace</td>
+                  <td className="py-3 text-text-secondary">删除当前笔记（焦点不在编辑器时）</td>
+                </tr>
+                <tr className="border-b border-border-color">
+                  <td className="py-3 font-medium">Ctrl + I</td>
+                  <td className="py-3 text-text-secondary">打开导入笔记对话框</td>
+                </tr>
+                <tr className="border-b border-border-color">
+                  <td className="py-3 font-medium">Ctrl + E</td>
+                  <td className="py-3 text-text-secondary">打开导出笔记对话框</td>
+                </tr>
+                <tr className="border-b border-border-color">
+                  <td className="py-3 font-medium">Ctrl + F</td>
+                  <td className="py-3 text-text-secondary">聚焦搜索框</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          
+          {/* 文本格式化快捷键 */}
+          <div>
+            <h4 className="text-md font-medium text-text-primary mb-3">文本格式化（编辑器焦点下）</h4>
+            <table className="w-full text-sm">
+              <tbody>
+                <tr className="border-b border-border-color">
+                  <td className="py-3 font-medium">Ctrl + B</td>
+                  <td className="py-3 text-text-secondary">加粗文本</td>
+                </tr>
+                <tr className="border-b border-border-color">
+                  <td className="py-3 font-medium">Ctrl + Shift + I</td>
+                  <td className="py-3 text-text-secondary">斜体文本</td>
+                </tr>
+                <tr className="border-b border-border-color">
+                  <td className="py-3 font-medium">Ctrl + U</td>
+                  <td className="py-3 text-text-secondary">下划线文本</td>
+                </tr>
+                <tr className="border-b border-border-color">
+                  <td className="py-3 font-medium">Ctrl + Shift + L</td>
+                  <td className="py-3 text-text-secondary">左对齐</td>
+                </tr>
+                <tr className="border-b border-border-color">
+                  <td className="py-3 font-medium">Ctrl + Shift + E</td>
+                  <td className="py-3 text-text-secondary">居中对齐</td>
+                </tr>
+                <tr className="border-b border-border-color">
+                  <td className="py-3 font-medium">Ctrl + Shift + R</td>
+                  <td className="py-3 text-text-secondary">右对齐</td>
+                </tr>
+                <tr className="border-b border-border-color">
+                  <td className="py-3 font-medium">Ctrl + Shift + 8</td>
+                  <td className="py-3 text-text-secondary">无序列表</td>
+                </tr>
+                <tr className="border-b border-border-color">
+                  <td className="py-3 font-medium">Ctrl + Shift + 7</td>
+                  <td className="py-3 text-text-secondary">有序列表</td>
+                </tr>
+                <tr className="border-b border-border-color">
+                  <td className="py-3 font-medium">Tab</td>
+                  <td className="py-3 text-text-secondary">插入缩进（四个空格）</td>
+                </tr>
+                <tr>
+                  <td className="py-3 font-medium">Shift + Enter</td>
+                  <td className="py-3 text-text-secondary">插入换行（而非新段落）</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  {/* 导入笔记弹窗 */}
+      <div className={`${styles.modalOverlay} ${showImportModal ? styles.show : ''}`}>
+        <div className={styles.modalContent}>
+          <div className="p-6">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-semibold text-text-primary">导入笔记</h3>
+              <button 
+                onClick={() => setShowImportModal(false)}
+                className="text-text-light hover:text-text-primary"
+              >
+                <i className="fas fa-times"></i>
+              </button>
+            </div>
+            
+            <div 
+              ref={importDragAreaRef}
+              className={`${styles.dragDropArea} p-8 text-center mb-4`}
+            >
+              <i className="fas fa-cloud-upload-alt text-4xl text-text-light mb-3"></i>
+              <p className="text-text-secondary mb-2">拖拽文件到此处或点击选择文件</p>
+              <p className="text-sm text-text-light">支持 Word (.docx) 和 PDF (.pdf) 格式</p>
+              <input 
+                type="file" 
+                ref={importFileInputRef}
+                className="hidden" 
+                multiple 
+                accept=".docx,.pdf"
+                onChange={(e) => handleImportFiles(e.target.files)}
+              />
+              <button 
+                onClick={() => importFileInputRef.current?.click()}
+                className={`mt-4 px-6 py-2 bg-primary text-white rounded-lg ${styles.btnHover}`}
+              >
+                选择文件
+              </button>
+            </div>
+            
+            {isImporting && (
+              <div className="mb-4">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-sm text-text-secondary">正在导入...</span>
+                  <span className="text-sm text-text-light">{importProgress}/100</span>
+                </div>
+                <div className="w-full bg-gray-200 rounded-full h-2">
+                  <div 
+                    className="bg-primary h-2 rounded-full transition-all duration-300" 
+                    style={{ width: `${importProgress}%` }}
+                  ></div>
+                </div>
+              </div>
+            )}
+            
+            <div className="flex justify-end space-x-3">
+              <button 
+                onClick={() => setShowImportModal(false)}
+                className="px-4 py-2 text-text-secondary hover:text-text-primary rounded-lg transition-colors"
+              >
+                取消
+              </button>
+              <button 
+                onClick={handleStartImport}
+                className={`px-4 py-2 bg-primary text-white rounded-lg ${styles.btnHover}`}
+              >
+                开始导入
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 导出笔记弹窗 */}
+      <div className={`${styles.modalOverlay} ${showExportModal ? styles.show : ''}`}>
+        <div className={styles.modalContent}>
+          <div className="p-6">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-semibold text-text-primary">导出笔记</h3>
+              <button 
+                onClick={() => setShowExportModal(false)}
+                className="text-text-light hover:text-text-primary"
+              >
+                <i className="fas fa-times"></i>
+              </button>
+            </div>
+            
+            <div className="space-y-4 mb-6">
+              <div>
+                <label className="block text-sm font-medium text-text-primary mb-2">导出格式</label>
+                <select className="w-full px-3 py-2 border border-border-color rounded-lg focus:outline-none focus:border-primary">
+                  <option value="docx">Word (.docx)</option>
+                </select>
+              </div>
+              
+              <div>
+                <label className="block text-sm font-medium text-text-primary mb-2">导出路径</label>
+                <div className="flex space-x-2">
+                  <input 
+                    type="text" 
+                    readOnly 
+                    value="选择保存路径" 
+                    className="flex-1 px-3 py-2 border border-border-color rounded-lg bg-gray-50 text-text-light"
+                  />
+                  <button 
+                    onClick={() => alert('选择导出路径功能')}
+                    className="px-4 py-2 bg-bg-secondary text-text-primary rounded-lg hover:bg-gray-200 transition-colors"
+                  >
+                    浏览
+                  </button>
+                </div>
+              </div>
+              
+              <div>
+                <label className="block text-sm font-medium text-text-primary mb-2">导出范围</label>
+                <div className="space-y-2">
+                  <label className="flex items-center">
+                    <input 
+                      type="radio" 
+                      name="export-scope" 
+                      value="selected" 
+                      checked={exportScope === 'selected'}
+                      onChange={(e) => setExportScope(e.target.value)}
+                      className="mr-2" 
+                    />
+                    <span className="text-sm text-text-secondary">选中的笔记 ({selectedNotes.size})</span>
+                  </label>
+                  <label className="flex items-center">
+                    <input 
+                      type="radio" 
+                      name="export-scope" 
+                      value="current-category" 
+                      checked={exportScope === 'current-category'}
+                      onChange={(e) => setExportScope(e.target.value)}
+                      className="mr-2"
+                    />
+                    <span className="text-sm text-text-secondary">当前分类</span>
+                  </label>
+                  <label className="flex items-center">
+                    <input 
+                      type="radio" 
+                      name="export-scope" 
+                      value="all" 
+                      checked={exportScope === 'all'}
+                      onChange={(e) => setExportScope(e.target.value)}
+                      className="mr-2"
+                    />
+                    <span className="text-sm text-text-secondary">所有笔记</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+            
+            {isExporting && (
+              <div className="mb-4">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-sm text-text-secondary">正在导出...</span>
+                  <span className="text-sm text-text-light">{exportProgress}/100</span>
+                </div>
+                <div className="w-full bg-gray-200 rounded-full h-2">
+                  <div 
+                    className="bg-primary h-2 rounded-full transition-all duration-300" 
+                    style={{ width: `${exportProgress}%` }}
+                  ></div>
+                </div>
+              </div>
+            )}
+            
+            <div className="flex justify-end space-x-3">
+              <button 
+                onClick={() => setShowExportModal(false)}
+                className="px-4 py-2 text-text-secondary hover:text-text-primary rounded-lg transition-colors"
+              >
+                取消
+              </button>
+              <button 
+                onClick={handleStartExport}
+                className={`px-4 py-2 bg-primary text-white rounded-lg ${styles.btnHover}`}
+              >
+                开始导出
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+      
+      {/* 新建分类模态框 */}
+      {showAddCategoryModal && (
+        <div className={`${styles.modalOverlay} ${styles.show}`}>
+          <div className={styles.modalContent} style={{ maxWidth: '400px' }}>
+            <div className="flex justify-between items-center mb-4">
+              <h3 className="text-lg font-semibold">新建分类</h3>
+              <button 
+                onClick={() => setShowAddCategoryModal(false)}
+                className="text-text-light hover:text-text-primary transition-colors"
+              >
+                <i className="fas fa-times"></i>
+              </button>
+            </div>
+            
+            <form 
+              onSubmit={(e) => {
+                e.preventDefault();
+                const categoryName = (e.target as HTMLFormElement).elements.namedItem('categoryName') as HTMLInputElement;
+                if (categoryName.value.trim()) {
+                  handleAddCustomCategory(categoryName.value.trim());
+                  categoryName.value = '';
+                  setShowAddCategoryModal(false);
+                }
+              }}
+            >
+              <div className="mb-4">
+                <label htmlFor="categoryName" className="block text-sm font-medium text-text-secondary mb-1">分类名称</label>
+                <input 
+                  type="text" 
+                  id="categoryName" 
+                  name="categoryName" 
+                  placeholder="请输入分类名称" 
+                  className="w-full px-3 py-2 border border-border-color rounded bg-bg-secondary focus:outline-none focus:ring-2 focus:ring-primary"
+                  autoFocus
+                  maxLength={20}
+                />
+              </div>
+              
+              <div className="flex justify-end space-x-2">
+                <button 
+                  type="button" 
+                  onClick={() => setShowAddCategoryModal(false)}
+                  className="px-4 py-2 border border-border-color rounded hover:bg-bg-secondary transition-colors"
+                >
+                  取消
+                </button>
+                <button 
+                  type="submit" 
+                  className="px-4 py-2 bg-primary text-white rounded hover:bg-primary/90 transition-colors"
+                >
+                  确定
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default MainPage;
